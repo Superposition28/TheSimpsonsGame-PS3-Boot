@@ -453,6 +453,42 @@ public class FrontendLoopState : IApplicationState
             Console.WriteLine($"        -> Class: '{re.ClassNameCandidate}' (BehaviorId: 0x{re.BehaviorId:X8}) | SpawnMask: {re.SpawnMask} | ResCount: {re.AttachedResCount} | AttrCount: {re.AttrPacketCount}");
         }
 
+        // 5. Verify Pathfinder Interactive Music Banks (.msb / PFDx)
+        Console.WriteLine($"\n[{Name}] --- Pathfinder Interactive Music Verification (.msb / PFDx) ---");
+        var msbFiles = Directory.GetFiles(_game.UsrDir, "*.msb", SearchOption.AllDirectories);
+        Console.WriteLine($"[{Name}] Total Discovered Music Banks (.msb): {msbFiles.Length}");
+
+        foreach (var mf in msbFiles.Take(3))
+        {
+            var msb = MsbFile.Load(mf);
+            if (msb != null)
+            {
+                Console.WriteLine($"  [MSB] '{Path.GetFileName(mf)}' -> Paired: '{msb.PairedMusFilename}' | MapSize: {msb.PfdMapSize} bytes | Checksum: 0x{msb.MusFileId:X8} | Events: {msb.Events.Count} | Parts: {msb.Parts.Count}");
+                foreach (var ev in msb.Events.Take(2))
+                {
+                    Console.WriteLine($"        -> Event: '{ev.Name}' (ID: {ev.Id})");
+                }
+
+                // Check if paired .mus exists on disk and verify checksum
+                string musDir = Path.Combine(_game.UsrDir, "audiostreams");
+                string musPath = Path.Combine(musDir, msb.PairedMusFilename);
+                if (!File.Exists(musPath))
+                {
+                    var foundMus = Directory.GetFiles(_game.UsrDir, msb.PairedMusFilename, SearchOption.AllDirectories);
+                    if (foundMus.Length > 0) musPath = foundMus[0];
+                }
+
+                if (File.Exists(musPath))
+                {
+                    byte[] musHeader = File.ReadAllBytes(musPath);
+                    bool verified = msb.VerifyAgainstMus(musHeader);
+                    Console.ForegroundColor = verified ? ConsoleColor.Green : ConsoleColor.Yellow;
+                    Console.WriteLine($"        -> Verified against '{Path.GetFileName(musPath)}': {(verified ? "MATCH CONFIRMED (PATH_verifymusfile passed)" : "CHECKSUM MISMATCH")}");
+                    Console.ResetColor();
+                }
+            }
+        }
+
         return 2; // Transition to GameMainLoop
     }
 

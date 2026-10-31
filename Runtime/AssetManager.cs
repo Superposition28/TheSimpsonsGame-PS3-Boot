@@ -13,6 +13,7 @@ public class AssetManager
     private readonly Dictionary<string, PreinstancedMesh> _meshCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TextureDictionary> _txdCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, LocalizationTable> _locCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, MsbFile> _msbCache = new(StringComparer.OrdinalIgnoreCase);
 
     public Dictionary<uint, string> KnownEntityClassHashes { get; } = new();
 
@@ -152,6 +153,22 @@ public class AssetManager
             _locCache[nameOrPath] = loc;
         }
         return loc;
+    }
+
+    public MsbFile? LoadMsbFile(string nameOrPath)
+    {
+        if (_msbCache.TryGetValue(nameOrPath, out var cached))
+            return cached;
+
+        var record = FindAsset(nameOrPath);
+        if (record == null) return null;
+
+        var msb = MsbFile.Parse(record.Payload);
+        if (msb != null)
+        {
+            _msbCache[nameOrPath] = msb;
+        }
+        return msb;
     }
 
     public List<SimGroup> LoadAllSimGroups()
