@@ -5,6 +5,7 @@ namespace TheSimpsonsGame.Boot.Runtime;
 public class DiscoveredGame
 {
     public int Index { get; set; }
+    public string Platform { get; set; } = "PS3"; // "PS3" or "XBOX360"
     public string Title { get; set; } = string.Empty;
     public string TitleId { get; set; } = string.Empty;
     public string RegionTag { get; set; } = string.Empty;
@@ -16,48 +17,70 @@ public class DiscoveredGame
     public string? EbootPath { get; set; }
     public string? GameflowPath { get; set; }
     public int ArchiveCount { get; set; }
+    public XexFile? Xex { get; set; }
 
     public override string ToString()
     {
         string archives = ArchiveCount > 0 ? $"{ArchiveCount} .str archives" : "loose assets";
         string flow = GameflowPath != null ? "Gameflow: Yes" : "Gameflow: No";
-        return $"[{Index}] {Title} [{TitleId}] ({RegionTag}) v{Version}\n" +
+        string binaryLabel = Platform == "XBOX360" ? "XEX" : "USRDIR";
+        return $"[{Index}] [{Platform}] {Title} [{TitleId}] ({RegionTag}) v{Version}\n" +
                $"    Root:   {RootDirectory}\n" +
-               $"    USRDIR: {UsrDir} ({archives}, {flow})";
+               $"    {binaryLabel}: {UsrDir} ({archives}, {flow})";
     }
 }
 
 public class GameDiscoveryService
 {
-    public static string FindSourcePs3Root(string startDir)
+    public static string FindSourceRoot(string startDir)
     {
         string? current = Path.GetFullPath(startDir);
         while (current != null)
         {
-            string candidate = Path.Combine(current, "Source", "PS3");
-            if (Directory.Exists(candidate))
+            string ps3Candidate = Path.Combine(current, "Source", "PS3");
+            string xboxCandidate = Path.Combine(current, "Source", "XBOX360");
+            if (Directory.Exists(ps3Candidate) || Directory.Exists(xboxCandidate))
             {
-                return candidate;
+                return Path.Combine(current, "Source");
             }
             current = Directory.GetParent(current)?.FullName;
         }
 
-        // Fallback relative path check
-        if (Directory.Exists(@"Source\PS3")) return Path.GetFullPath(@"Source\PS3");
-        if (Directory.Exists(@"..\..\Source\PS3")) return Path.GetFullPath(@"..\..\Source\PS3");
+        if (Directory.Exists(@"Source")) return Path.GetFullPath(@"Source");
+        if (Directory.Exists(@"..\..\Source")) return Path.GetFullPath(@"..\..\Source");
 
         return startDir;
     }
 
-    public static List<DiscoveredGame> DiscoverGames(string sourcePs3Path)
+    public static List<DiscoveredGame> DiscoverAllGames(string sourceRoot)
     {
         var games = new List<DiscoveredGame>();
-        if (!Directory.Exists(sourcePs3Path)) return games;
-
-        // 1. Scan for all PARAM.SFO files
-        var sfoFiles = Directory.GetFiles(sourcePs3Path, "PARAM.SFO", SearchOption.AllDirectories);
         int index = 1;
 
+        // 1. Discover PS3 Games
+        string ps3Root = Path.Combine(sourceRoot, "PS3");
+        if (Directory.Exists(ps3Root))
+        {
+            var ps3Games = DiscoverPs3Games(ps3Root, ref index);
+            games.AddRange(ps3Games);
+        }
+
+        // 2. Discover Xbox 360 Games
+        string xboxRoot = Path.Combine(sourceRoot, "XBOX360");
+        if (Directory.Exists(xboxRoot))
+        {
+            var xboxGames = DiscoverXboxGames(xboxRoot, ref index);
+            games.AddRange(xboxGames);
+        }
+
+        return games;
+    }
+
+    private static List<DiscoveredGame> DiscoverPs3Games(string sourcePs3Path, ref int index)
+    {
+        var games = new List<DiscoveredGame>();
+
+        var sfoFiles = Directory.GetFiles(sourcePs3Path, "PARAM.SFO", SearchOption.AllDirectories);
         foreach (var sfoPath in sfoFiles)
         {
             var sfo = ParamSfo.Load(sfoPath);
@@ -66,7 +89,6 @@ public class GameDiscoveryService
             string? gameRoot = Path.GetDirectoryName(sfoPath);
             if (gameRoot == null) continue;
 
-            // Determine region tag from directory path
             string region = "PS3";
             string relPath = Path.GetRelativePath(sourcePs3Path, sfoPath).ToUpperInvariant();
             if (relPath.Contains("DEMO")) region = "DEMO";
@@ -74,7 +96,6 @@ public class GameDiscoveryService
             else if (relPath.Contains("US")) region = "US Retail";
             else if (relPath.Contains("REA")) region = "REA";
 
-            // Find all candidate USRDIR directories in this game tree
             var candidateUsrDirs = new List<string>();
             string extractedUsrDir = Path.Combine(gameRoot, "-USRDIR---");
             string standardUsrDir = Path.Combine(gameRoot, "USRDIR");
@@ -82,14 +103,12 @@ public class GameDiscoveryService
             if (Directory.Exists(extractedUsrDir)) candidateUsrDirs.Add(extractedUsrDir);
             if (Directory.Exists(standardUsrDir)) candidateUsrDirs.Add(standardUsrDir);
 
-            // Also check subdirectories if none found directly
             if (candidateUsrDirs.Count == 0)
             {
                 var dirs = Directory.GetDirectories(gameRoot, "*USRDIR*", SearchOption.AllDirectories);
                 candidateUsrDirs.AddRange(dirs);
             }
 
-            // Pick the best USRDIR (prioritize one with simpsons_gameflow.lua or more .str archives)
             string chosenUsrDir = candidateUsrDirs.FirstOrDefault() ?? gameRoot;
             int maxArchives = -1;
 
@@ -105,7 +124,6 @@ public class GameDiscoveryService
                 }
             }
 
-            // Check EBOOT
             string? ebootPath = null;
             string[] ebootNames = new[] { "EBOOT.BIN", "EBOOT.elf", "DEMO_EBOOT.elf" };
             foreach (var eb in ebootNames)
@@ -116,7 +134,6 @@ public class GameDiscoveryService
                 if (File.Exists(candidate)) { ebootPath = candidate; break; }
             }
 
-            // Check gameflow
             string? gameflowPath = null;
             string gfCandidate = Path.Combine(chosenUsrDir, "simpsons_gameflow.lua");
             if (File.Exists(gfCandidate))
@@ -134,6 +151,7 @@ public class GameDiscoveryService
             games.Add(new DiscoveredGame
             {
                 Index = index++,
+                Platform = "PS3",
                 Title = sfo.Title,
                 TitleId = sfo.TitleId,
                 RegionTag = region,
@@ -147,7 +165,7 @@ public class GameDiscoveryService
             });
         }
 
-        // 2. Also check REA source directory if not already covered
+        // Also check REA source directory if not already covered
         string reaSource = Path.Combine(sourcePs3Path, "REA", "source");
         if (Directory.Exists(reaSource) && !games.Any(g => g.UsrDir.Equals(reaSource, StringComparison.OrdinalIgnoreCase)))
         {
@@ -157,6 +175,7 @@ public class GameDiscoveryService
                 games.Add(new DiscoveredGame
                 {
                     Index = index++,
+                    Platform = "PS3",
                     Title = "The Simpsons Game (REA Development Source)",
                     TitleId = "REA_SRC",
                     RegionTag = "REA Source",
@@ -173,5 +192,56 @@ public class GameDiscoveryService
 
         return games;
     }
-}
 
+    private static List<DiscoveredGame> DiscoverXboxGames(string sourceXboxPath, ref int index)
+    {
+        var games = new List<DiscoveredGame>();
+        var xexFiles = Directory.GetFiles(sourceXboxPath, "default.xex", SearchOption.AllDirectories);
+
+        foreach (var xexPath in xexFiles)
+        {
+            // Skip work / temporary directories
+            if (xexPath.Contains("REA_WORK", StringComparison.OrdinalIgnoreCase)) continue;
+
+            string? gameDir = Path.GetDirectoryName(xexPath);
+            if (gameDir == null) continue;
+
+            var xex = XexFile.Load(xexPath);
+            if (xex == null) continue;
+
+            string relPath = Path.GetRelativePath(sourceXboxPath, xexPath).ToUpperInvariant();
+            string region = "Xbox 360";
+            if (relPath.Contains("EU")) region = "EU Retail";
+            else if (relPath.Contains("US")) region = "US Retail";
+            else if (relPath.Contains("GAMEPCPORT")) region = "PC Port Recomp";
+
+            string? gameflowPath = null;
+            string gfCandidate = Path.Combine(gameDir, "simpsons_gameflow.lua");
+            if (File.Exists(gfCandidate)) gameflowPath = gfCandidate;
+
+            int archiveCount = Directory.GetFiles(gameDir, "*.str", SearchOption.AllDirectories).Length;
+
+            string titleId = xex.ExecutionInfo?.TitleIdHex ?? "45410809";
+            string version = xex.ExecutionInfo != null ? $"0.{xex.ExecutionInfo.Version}" : "0.0.0.7";
+
+            games.Add(new DiscoveredGame
+            {
+                Index = index++,
+                Platform = "XBOX360",
+                Title = "The Simpsons™ Game",
+                TitleId = titleId,
+                RegionTag = region,
+                Version = version,
+                Category = "GAME",
+                RootDirectory = gameDir,
+                UsrDir = gameDir,
+                EbootPath = xexPath,
+                GameflowPath = gameflowPath,
+                ArchiveCount = archiveCount,
+                Xex = xex
+            });
+        }
+
+        return games;
+    }
+}

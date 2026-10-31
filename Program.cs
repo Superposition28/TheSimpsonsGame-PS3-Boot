@@ -29,21 +29,21 @@ public class Program
             return DumpArchiveInfo(args[1]);
         }
 
-        // 1. Discover all PS3 Games in Source\PS3
-        string ps3Root = GameDiscoveryService.FindSourcePs3Root(AppContext.BaseDirectory);
-        Console.WriteLine($"[Discovery] Source\\PS3 repository root resolved: {ps3Root}");
+        // 1. Discover all PS3 & Xbox 360 Games in Source
+        string sourceRoot = GameDiscoveryService.FindSourceRoot(AppContext.BaseDirectory);
+        Console.WriteLine($"[Discovery] Source repository root resolved: {sourceRoot}");
 
-        var games = GameDiscoveryService.DiscoverGames(ps3Root);
+        var games = GameDiscoveryService.DiscoverAllGames(sourceRoot);
         if (games.Count == 0)
         {
             Console.ForegroundColor = ConsoleColor.Red;
-            Console.WriteLine("[Discovery] Error: No PS3 games or valid USRDIR repositories found in Source\\PS3.");
+            Console.WriteLine("[Discovery] Error: No PS3 or Xbox 360 game builds found in Source\\.");
             Console.ResetColor();
             return 1;
         }
 
         Console.ForegroundColor = ConsoleColor.Cyan;
-        Console.WriteLine($"\nDiscovered {games.Count} PS3 Game Build(s) in Source\\PS3:");
+        Console.WriteLine($"\nDiscovered {games.Count} Game Build(s) across PS3 and Xbox 360:");
         Console.ResetColor();
         foreach (var g in games)
         {
@@ -78,12 +78,12 @@ public class Program
                                                       g.Title.Contains(cliChoice, StringComparison.OrdinalIgnoreCase));
                 if (match != null) selectedGame = match;
             }
-            Console.WriteLine($"[Selection] Selected via command-line argument: {selectedGame.Title} [{selectedGame.TitleId}]");
+            Console.WriteLine($"[Selection] Selected via command-line argument: {selectedGame.Title} [{selectedGame.TitleId}] ({selectedGame.Platform} / {selectedGame.RegionTag})");
         }
         else if (!Console.IsInputRedirected)
         {
             Console.ForegroundColor = ConsoleColor.White;
-            Console.Write($"Select a PS3 game to boot [1-{games.Count}] (default 1): ");
+            Console.Write($"Select a game to boot [1-{games.Count}] (default 1): ");
             Console.ResetColor();
             string? input = Console.ReadLine();
             if (!string.IsNullOrWhiteSpace(input) && int.TryParse(input.Trim(), out int choice) && choice >= 1 && choice <= games.Count)
@@ -94,11 +94,20 @@ public class Program
 
         Console.ForegroundColor = ConsoleColor.Green;
         Console.WriteLine($"\n================================================================================");
-        Console.WriteLine($"  Booting: {selectedGame.Title} [{selectedGame.TitleId}] ({selectedGame.RegionTag})");
-        Console.WriteLine($"  USRDIR:  {selectedGame.UsrDir}");
+        Console.WriteLine($"  Booting: [{selectedGame.Platform}] {selectedGame.Title} [{selectedGame.TitleId}] ({selectedGame.RegionTag})");
+        Console.WriteLine($"  Location: {selectedGame.UsrDir}");
         if (selectedGame.EbootPath != null)
         {
-            Console.WriteLine($"  EBOOT:   {Path.GetFileName(selectedGame.EbootPath)} ({new FileInfo(selectedGame.EbootPath).Length:N0} bytes)");
+            string binLabel = selectedGame.Platform == "XBOX360" ? "XEX Binary" : "EBOOT";
+            Console.WriteLine($"  {binLabel}: {Path.GetFileName(selectedGame.EbootPath)} ({new FileInfo(selectedGame.EbootPath).Length:N0} bytes)");
+            if (selectedGame.Xex != null)
+            {
+                Console.WriteLine($"  XEX Header: PE '{selectedGame.Xex.OriginalPeName}', Entry: 0x{selectedGame.Xex.EntryPoint:X8}, Base: 0x{selectedGame.Xex.ImageBase:X8}, ImageSize: 0x{selectedGame.Xex.ImageSize:X8}");
+                if (selectedGame.Xex.ExecutionInfo != null)
+                {
+                    Console.WriteLine($"  XEX Execution: Media ID 0x{selectedGame.Xex.ExecutionInfo.MediaId:X8}, Title ID 0x{selectedGame.Xex.ExecutionInfo.TitleId:X8}, Disc {selectedGame.Xex.ExecutionInfo.DiscNumber}/{selectedGame.Xex.ExecutionInfo.DiscCount}");
+                }
+            }
         }
         Console.WriteLine($"================================================================================\n");
         Console.ResetColor();
