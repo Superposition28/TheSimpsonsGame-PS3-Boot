@@ -14,7 +14,7 @@ public class Program
         {
             if (args.Length != 2)
             {
-                Console.Error.WriteLine("Usage: --executable-info <PS3 ELF or SCE file>");
+                Console.Error.WriteLine("Usage: --executable-info <PPU ELF, SPU ELF or SCE file>");
                 return 1;
             }
             try
@@ -23,7 +23,7 @@ public class Program
                     new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
                 return 0;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
             {
                 Console.Error.WriteLine($"Executable inspection failed: {ex.Message}");
                 return 1;

@@ -28,6 +28,9 @@ public sealed class Ps3ExecutableInfo
     public Dictionary<string, int> DescriptorTocCounts { get; } = new();
     public List<ElfProgramHeader> ProgramHeaders { get; } = new();
     public List<ElfSectionHeader> SectionHeaders { get; } = new();
+    public SpuElfInfo? SpuImage { get; private set; }
+    public List<EmbeddedSpuImage> EmbeddedSpuImages { get; } = new();
+    public List<RejectedSpuCandidate> RejectedSpuCandidates { get; } = new();
 
     public static Ps3ExecutableInfo Load(string path) => Parse(File.ReadAllBytes(path));
 
@@ -45,6 +48,22 @@ public sealed class Ps3ExecutableInfo
             info.Kind = "SCE wrapper";
             info.SceVersion = U32(data, 4);
             info.Limitation = "Outer signature/version only. Payload encryption, signatures and embedded ELF are not decoded or validated.";
+            return info;
+        }
+
+        if (SpuElfInfo.IsSpuHeader(data))
+        {
+            var image = SpuElfInfo.Parse(data, 0, (ulong)data.LongLength);
+            info.Kind = "SPU ELF32 big-endian";
+            info.SpuImage = image;
+            info.OsAbi = image.Header.OsAbi;
+            info.ElfType = image.Header.Type;
+            info.Machine = image.Header.Machine;
+            info.EntryCodeAddress = image.Header.EntryAddress;
+            info.ProgramHeaders.AddRange(image.ProgramHeaders);
+            info.SectionHeaders.AddRange(image.SectionHeaders);
+            info.TypedSymbolSections = image.SectionHeaders.Count(sh => sh.Type is 2 or 11);
+            info.Limitation = image.Limitation;
             return info;
         }
 
@@ -134,17 +153,24 @@ public sealed class Ps3ExecutableInfo
             }
         }
         info.Limitation = "Stored headers and descriptor candidates only. No original symbol names, runtime execution, import binding or semantic completeness is established.";
+        SpuElfInfo.Discover(data, info);
         return info;
     }
 
     /// <summary>Map a complete nonempty range through exactly one PT_LOAD. Gaps, overlaps and zero-fill fail.</summary>
     public ulong MapVirtualAddress(ulong address, ulong length)
     {
-        if (Kind != "PS3 ELF64 big-endian PPC64" || length == 0)
+        if (Kind != "PS3 ELF64 big-endian PPC64" && Kind != "SPU ELF32 big-endian")
             throw new InvalidDataException("Mapping requires an ELF and a nonempty byte range.");
+        return MapVirtualAddressCore(ProgramHeaders, address, length);
+    }
+
+    internal static ulong MapVirtualAddressCore(IReadOnlyList<ElfProgramHeader> programHeaders, ulong address, ulong length)
+    {
+        if (length == 0) throw new InvalidDataException("Mapping requires a nonempty byte range.");
         RequireNoOverflow(address, length, "requested virtual range");
         ulong end = address + length;
-        var matches = ProgramHeaders.Where(ph => ph.Type == 1 && ph.MemorySize > 0 &&
+        var matches = programHeaders.Where(ph => ph.Type == 1 && ph.MemorySize > 0 &&
             address < ph.VirtualAddress + ph.MemorySize && end > ph.VirtualAddress).ToList();
         if (matches.Count != 1)
             throw new InvalidDataException("Virtual range is unmapped, crosses a gap or overlaps multiple PT_LOAD segments.");
