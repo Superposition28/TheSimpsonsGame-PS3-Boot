@@ -10,6 +10,26 @@ public class Program
 {
     public static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0].Equals("--executable-info", StringComparison.OrdinalIgnoreCase))
+        {
+            if (args.Length != 2)
+            {
+                Console.Error.WriteLine("Usage: --executable-info <PS3 ELF or SCE file>");
+                return 1;
+            }
+            try
+            {
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Ps3ExecutableInfo.Load(args[1]),
+                    new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                return 0;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                Console.Error.WriteLine($"Executable inspection failed: {ex.Message}");
+                return 1;
+            }
+        }
+
         Console.ForegroundColor = ConsoleColor.Yellow;
         Console.WriteLine("================================================================================");
         Console.WriteLine("  The Simpsons Game (PS3) - Native Boot & Runtime Engine (C# Reimplementation)");

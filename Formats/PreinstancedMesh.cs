@@ -133,12 +133,15 @@ public class PreinstancedMesh
                 uint submeshRelOff = BinaryPrimitives.ReadUInt32BigEndian(buf1.AsSpan(entryOff + 8, 4));
                 if (submeshRelOff + 16 > buf1.Length) continue;
 
+                uint rawMatId = BinaryPrimitives.ReadUInt32BigEndian(buf1.AsSpan((int)submeshRelOff + 8, 4));
+                uint matIdx = (s < mesh.MaterialTextureNames.Count) ? (uint)s : (rawMatId < mesh.MaterialTextureNames.Count ? rawMatId : 0);
+
                 var submesh = new PreinstancedSubmesh
                 {
                     SubmeshIndex = s,
                     Flags = BinaryPrimitives.ReadUInt32BigEndian(buf1.AsSpan((int)submeshRelOff, 4)),
                     BoundsRadius = BinaryPrimitives.ReadSingleBigEndian(buf1.AsSpan((int)submeshRelOff + 4, 4)),
-                    MaterialId = BinaryPrimitives.ReadUInt32BigEndian(buf1.AsSpan((int)submeshRelOff + 8, 4)),
+                    MaterialId = matIdx,
                 };
 
                 if (submesh.MaterialId < mesh.MaterialTextureNames.Count)
