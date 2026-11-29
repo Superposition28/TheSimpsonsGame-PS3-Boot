@@ -1,7 +1,13 @@
 major = 0
 minor = 0
 patch = 6
-isAlpha = false
+isAlpha = true
 isBeta = false
 isNodeProject = false
 isDenoProject = false
+[[remotes]]
+name = "Github"
+group = "Github"
+provider = "github"
+branch = "main"
+isPublic = true
