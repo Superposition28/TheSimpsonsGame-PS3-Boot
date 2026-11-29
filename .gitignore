@@ -30,4 +30,7 @@
 **/*.exe
 **/REA/**
 
+# require the Lua be redownloaded
 Native/lua-5.0.2/**
+# Include the tsg_lua_shim.c file explicitly
+!Native/lua-5.0.2/tsg_lua_shim.c

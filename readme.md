@@ -23,7 +23,8 @@ dotnet build
 
 ### Rebuilding `Native/lua502.dll` (Optional)
 
-`Native/lua502.dll` is committed as a prebuilt binary. `Native/lua-5.0.2/` is gitignored and not included in the Git checkout; if you supply the official Lua 5.0.2 C source tree and `tsg_lua_shim.c` under `Native/lua-5.0.2/`, you can rebuild `Native/lua502.dll` using `Native/build_lua502.ps1` (requires LLVM `clang.exe` and MSVC x64 `link.exe`):
+`Native/lua502.dll` is committed as a prebuilt binary. `Native/lua-5.0.2/` is gitignored and not included in the Git checkout; if you supply the official Lua 5.0.2 C source tree under `Native/lua-5.0.2/`, you can rebuild `Native/lua502.dll` using `Native/build_lua502.ps1` (requires LLVM `clang.exe` and MSVC x64 `link.exe`):
+`tsg_lua_shim.c` is the only file from the Lua source tree that is explicitly included in the repository.
 
 ```powershell
 pwsh -File reversing/boot/Native/build_lua502.ps1
