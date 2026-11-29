@@ -12,27 +12,35 @@ public static class RefPack
     {
         if (data.Length < 2) return false;
         ushort sig = (ushort)((data[0] << 8) | data[1]);
-        return sig == 0x10FB || sig == 0x11FB;
+        return (sig & 0x7EFF) == 0x10FB;
     }
 
     public static byte[] Decompress(ReadOnlySpan<byte> data, int expectedSize = -1)
     {
-        if (data.Length < 5)
-            throw new InvalidDataException("RefPack stream too short for header");
-
-        int inPos = 0;
-        ushort sig = (ushort)((data[inPos++] << 8) | data[inPos++]);
-        if (sig != 0x10FB && sig != 0x11FB)
-            throw new InvalidDataException($"Invalid RefPack signature: 0x{sig:X4}");
-
-        // If bit 0x0100 is set (e.g. 0x11FB), an optional 3-byte compressed size follows
-        if ((sig & 0x0100) != 0)
-        {
-            inPos += 3;
+        if (!IsRefPack(data)) {
+            throw new InvalidDataException("Invalid or truncated RefPack signature");
         }
 
-        // 3 bytes decompressed size (big-endian UInt24)
-        int decompressedSize = (data[inPos++] << 16) | (data[inPos++] << 8) | data[inPos++];
+        int inPos = 2;
+        ushort sig = (ushort)((data[0] << 8) | data[1]);
+        int lengthBytes = (sig & 0x8000) != 0 ? 4 : 3;
+        int headerLength = 2 + lengthBytes * ((sig & 0x0100) != 0 ? 2 : 1);
+        if (data.Length < headerLength) {
+            throw new InvalidDataException("RefPack stream too short for header");
+        }
+
+        // An optional compressed length precedes the uncompressed length.
+        if ((sig & 0x0100) != 0) {
+            inPos += lengthBytes;
+        }
+        uint length = 0;
+        for (int i = 0; i < lengthBytes; i++) {
+            length = (length << 8) | data[inPos++];
+        }
+        if (length > int.MaxValue) {
+            throw new InvalidDataException("RefPack output is too large");
+        }
+        int decompressedSize = (int)length;
         if (expectedSize > 0 && decompressedSize != expectedSize)
         {
             // Prefer expected size if specified by container section descriptor

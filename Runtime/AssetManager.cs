@@ -29,29 +29,47 @@ public class AssetManager
     private void InitializeKnownEntityClasses()
     {
         // 149 entity types registered in EBOOT.elf (0x00054A9C -> 0x003EC9B0 / 0x0047C168)
-        string[] classes = new[]
-        {
-            "NPCDash", "NPCDashEatingContestant", "NPCEatingContestant", "NPCMobMember", "NPCMelee",
-            "NPCRanged", "NPCMeleeFollower", "NPCMeleeRanged", "NPCMeleeRangedFollower", "NPCRangedGuard",
-            "NPCMeleeGuard", "NPCLardLad", "NPCNinja", "NPCBerserker", "NPCSelmattyShire",
-            "NPCSelmattyLair", "NPCShakespeare", "NPCMobileRangedFloater", "Attacher", "BartPlayer",
-            "BoundingVolumeCameraModifierInfo", "BusStop", "CameraTrigger", "Checkpoint", "CollectObjectsTuningRelay",
-            "Collectible", "CombatKnowledgeTuningRelay", "CrowdAudio", "Counter", "DamageableProp",
-            "DestructibleDynamicObject", "DissolvePlatform", "Door", "DynamicObjectAudio", "DynamicObjectTrigger",
-            "EnterExitTrigger", "EntityDamageDealer", "EntityDensityManager", "EntityFilter", "EntityList",
-            "EntityMeter", "EpisodeComplete", "EpisodeLauncher", "EventText", "ExplodingItem",
-            "FadeScreenFx", "FleeArea", "FollowTargetRelay", "Food", "GummiFood",
-            "FreelookCameraInfo", "Fulcrum", "FuncConveyorBelt", "FuncMover", "FuncPusher",
-            "FuncRotate", "FuncSpawn", "ChatterGlobalCullingDistance", "GraphMoverController", "GrappleSurface",
-            "GummiObject", "HandOfGodChaseCameraInfo", "HandOfGodCursor", "HandOfGodPort", "HandOfGodTrigger",
-            "HeliumPort", "HoGCollectible", "HoGDestructibleObject", "HoGPuzzleObject", "HomerPlayer",
-            "ItemPlantPoint", "LadderSurface", "LedgeHangSurface", "LerpCameraInfo", "LisaPlayer",
-            "Maggie", "MaggieCameraInfo", "MaggieDeployPoint", "MargePlayer", "MessageBox",
-            "MobInteractDamageableProp", "MobInteractDestructible", "MobInteractNode", "MobInteractTuningRelay", "MobItemRandomizer",
-            "MobMembershipModifier", "ModalScreenEvent", "NPCBase", "NPCGuardTuningRelay", "NodeController",
-            "ObjectDropRandomizer", "PathfinderMusicControl", "PingPongPlatform", "Player", "PlayerModeNotify",
-            "PlayerMusicMessageHandler", "PlayerStart", "PlayerTuningOverride", "PointCameraInfo"
-        };
+        string[] classes =
+        [
+            "NPCDash", "NPCDashEatingContestant", "NPCEatingContestant", "NPCMobMember",
+            "NPCMelee", "NPCRanged", "NPCMeleeFollower", "NPCMeleeRanged",
+            "NPCMeleeRangedFollower", "NPCRangedGuard", "NPCMeleeGuard", "NPCLardLad",
+            "NPCNinja", "NPCBerserker", "NPCSelmattyShire", "NPCSelmattyLair",
+            "NPCShakespeare", "NPCMobileRangedFloater", "Attacher", "BartPlayer",
+            "BoundingVolumeCameraModifierInfo", "BusStop", "CameraTrigger", "Checkpoint",
+            "CollectObjectsTuningRelay", "Collectible", "CombatKnowledgeTuningRelay", "CrowdAudio",
+            "Counter", "DamageableProp", "DestructibleDynamicObject", "DissolvePlatform",
+            "Door", "DynamicObjectAudio", "DynamicObjectTrigger", "EnterExitTrigger",
+            "EntityDamageDealer", "EntityDensityManager", "EntityFilter", "EntityList",
+            "EntityMeter", "EpisodeComplete", "EpisodeLauncher", "EventText",
+            "ExplodingItem", "FadeScreenFx", "FleeArea", "FollowTargetRelay",
+            "Food", "GummiFood", "FreelookCameraInfo", "Fulcrum",
+            "FuncConveyorBelt", "FuncMover", "FuncPusher", "FuncRotate",
+            "FuncSpawn", "ChatterGlobalCullingDistance", "GraphMoverController", "GrappleSurface",
+            "GummiObject", "HandOfGodChaseCameraInfo", "HandOfGodCursor", "HandOfGodPort",
+            "HandOfGodTrigger", "HeliumPort", "HoGCollectible", "HoGDestructibleObject",
+            "HoGPuzzleObject", "HomerPlayer", "ItemPlantPoint", "LadderSurface",
+            "LedgeHangSurface", "LerpCameraInfo", "LisaPlayer", "Maggie",
+            "MaggieCameraInfo", "MaggieDeployPoint", "MargePlayer", "MessageBox",
+            "MobInteractDamageableProp", "MobInteractDestructible", "MobInteractNode", "MobInteractTuningRelay",
+            "MobItemRandomizer", "MobMembershipModifier", "ModalScreenEvent", "NPCBase",
+            "NPCGuardTuningRelay", "NodeController", "ObjectDropRandomizer", "PathfinderMusicControl",
+            "PingPongPlatform", "Player", "PlayerModeNotify", "PlayerMusicMessageHandler",
+            "PlayerStart", "PlayerTuningOverride", "PointCameraInfo", "PoleSurface",
+            "PopulationControlSpawner", "Projectile", "PushPopCameraPostBlendModifier", "RotatingDoor",
+            "RPGSystem", "RPGSpecialAttack", "ScoreObjective", "ScriptableProp",
+            "ScriptedSequence", "SendScoreEvent", "SetFollowTarget", "DeathSequencer",
+            "ShakeCameraModifierInfo", "SimpleChaseCameraInfo", "SimpleObjective", "SimpleTeleport",
+            "SlidingDoor", "SpaceInvader", "SpinPlatform", "SplineCameraInfo",
+            "StreamInterior", "StreamSet", "StreamWatcher", "Switch",
+            "TestEntityDistance", "TestEntityExists", "TestLastDamage", "TestPlayerInput",
+            "TestScore", "TestVariableContainer", "TextMenu", "ThoughtBubble",
+            "TouchDetector", "TouchDetectorHurt", "TrackingCameraInfo", "Trampoline",
+            "TriggerBox", "TriggerHurt", "TuningOverrideCollectible", "Turret",
+            "Updraft", "WireGrabSurface", "LetterBoxFx", "PassiveHeadTrackTarget",
+            "SentientMutator", "Timer", "TuningOverrideEvent", "VariableCollectible",
+            "RenderTunables",
+        ];
 
         foreach (var c in classes)
         {

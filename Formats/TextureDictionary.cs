@@ -13,11 +13,11 @@ public class NativeTexture
     public byte FormatCode { get; set; }
     public string FormatName => FormatCode switch
     {
-        0x86 => "DXT1",
-        0x87 => "DXT3",
-        0x88 => "DXT5",
-        0x85 or 0xA5 => "ARGB8888",
-        0x82 => "RGB565",
+        0x52 => "DXT1",
+        0x53 => "DXT3",
+        0x54 => "DXT5",
+        0x86 => "ARGB8888",
+        0x02 => "A8/L8",
         _ => $"0x{FormatCode:X2}"
     };
     public int DataSize { get; set; }
@@ -30,9 +30,6 @@ public class TextureDictionary
     public ushort DeviceId { get; private set; }
     public List<NativeTexture> Textures { get; } = new();
 
-    // Native PS3 texture marker: 2D 00 02 1C 00 00 00 0A
-    private static readonly byte[] Ps3NativeMarker = new byte[] { 0x2D, 0x00, 0x02, 0x1C, 0x00, 0x00, 0x00, 0x0A };
-
     public static TextureDictionary? Parse(byte[] payload)
     {
         if (payload.Length < 24) return null;
@@ -41,74 +38,93 @@ public class TextureDictionary
         ReadOnlySpan<byte> span = payload;
 
         uint rootChunk = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(0, 4));
+        uint rootSize = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(4, 4));
         if (rootChunk != 0x16) // rwID_TEXDICTIONARY
             return null;
 
-        uint structChunk = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(12, 4));
-        if (structChunk == 0x01 && span.Length >= 28)
+        int rootEnd = Math.Min(payload.Length, 12 + (int)Math.Min(rootSize, (uint)(payload.Length - 12)));
+        int pos = 12;
+
+        if (pos + 12 > rootEnd) return txd;
+        uint structChunk = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(pos, 4));
+        uint structSize = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(pos + 4, 4));
+        if (structChunk != 0x01 || pos + 12 + structSize > rootEnd)
+            return null;
+
+        if (structSize >= 4)
         {
-            txd.TextureCount = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(24, 2));
-            txd.DeviceId = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(26, 2));
+            txd.TextureCount = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(pos + 12, 2));
+            txd.DeviceId = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(pos + 14, 2));
         }
 
-        // Scan for PS3 native texture records
-        for (int i = 0; i <= payload.Length - 0x64; i++)
+        pos += 12 + (int)structSize;
+
+        // Strict RenderWare 0x16 -> 0x01 -> count-controlled 0x15 -> 0x01 traversal
+        for (int t = 0; t < txd.TextureCount && pos + 12 <= rootEnd; t++)
         {
-            if (span.Slice(i, Ps3NativeMarker.Length).SequenceEqual(Ps3NativeMarker))
+            uint texChunk = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(pos, 4));
+            uint texSize = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(pos + 4, 4));
+            int texEnd = pos + 12 + (int)texSize;
+            if (texEnd > rootEnd) break;
+
+            if (texChunk == 0x15) // rwID_TEXTURENATIVE
             {
-                int markerPos = i;
-                int namePos = markerPos + 12;
-
-                // Read texture name (up to 32 chars)
-                int maxNameLen = Math.Min(32, payload.Length - namePos);
-                string texName = Encoding.ASCII.GetString(payload, namePos, maxNameLen);
-                int nullIdx = texName.IndexOf('\0');
-                if (nullIdx >= 0) texName = texName.Substring(0, nullIdx);
-
-                // Exact PS3 Texture Metadata offsets from marker:
-                // +0x54: Width (BE UInt16)
-                // +0x56: Height (BE UInt16)
-                // +0x58: Depth (byte)
-                // +0x59: MipCount (byte)
-                // +0x5B: FormatCode (byte)
-                // +0x5C: DataSize (BE Int32)
-                int metaPos = markerPos + 0x54;
-                if (metaPos + 12 <= payload.Length)
+                int innerPos = pos + 12;
+                while (innerPos + 12 <= texEnd)
                 {
-                    ushort width = BinaryPrimitives.ReadUInt16BigEndian(span.Slice(metaPos, 2));
-                    ushort height = BinaryPrimitives.ReadUInt16BigEndian(span.Slice(metaPos + 2, 2));
-                    byte depth = span[metaPos + 4];
-                    byte mipCount = span[metaPos + 5];
-                    byte formatCode = span[metaPos + 7];
+                    uint childType = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(innerPos, 4));
+                    uint childSize = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(innerPos + 4, 4));
+                    int childData = innerPos + 12;
+                    int childEnd = childData + (int)childSize;
+                    if (childEnd > texEnd) break;
 
-                    int dataSize = BinaryPrimitives.ReadInt32BigEndian(span.Slice(metaPos + 8, 4));
-
-                    int pixelDataStart = markerPos + 0x60;
-                    byte[] pixelData = Array.Empty<byte>();
-                    if (dataSize > 0 && pixelDataStart + dataSize <= payload.Length)
+                    if (childType == 0x01 && childSize >= 0x5C) // rwID_STRUCT native PS3 raster header
                     {
-                        pixelData = span.Slice(pixelDataStart, dataSize).ToArray();
+                        int hdr = childData;
+                        int namePos = hdr + 0x08;
+                        int maxNameLen = Math.Min(32, childEnd - namePos);
+                        string texName = maxNameLen > 0 ? Encoding.ASCII.GetString(payload, namePos, maxNameLen) : string.Empty;
+                        int nullIdx = texName.IndexOf('\0');
+                        if (nullIdx >= 0) texName = texName.Substring(0, nullIdx);
+
+                        // Exact verified PS3 raster metadata offsets relative to struct payload (hdr = marker + 4):
+                        // hdr+0x4F: FormatCode (0x52=DXT1, 0x53=DXT3, 0x54=DXT5, 0x86=ARGB8888, 0x02=A8/L8)
+                        // hdr+0x50: Width (BE16), hdr+0x52: Height (BE16)
+                        // hdr+0x54: Depth (byte), hdr+0x55: MipCount (byte)
+                        // hdr+0x58: Mip0 DataSize (LE32)
+                        byte formatCode = span[hdr + 0x4F];
+                        ushort width = BinaryPrimitives.ReadUInt16BigEndian(span.Slice(hdr + 0x50, 2));
+                        ushort height = BinaryPrimitives.ReadUInt16BigEndian(span.Slice(hdr + 0x52, 2));
+                        byte depth = span[hdr + 0x54];
+                        byte mipCount = span[hdr + 0x55];
+                        int dataSize = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(hdr + 0x58, 4));
+
+                        int pixelDataStart = hdr + 0x5C;
+                        byte[] pixelData = Array.Empty<byte>();
+                        if (dataSize > 0 && dataSize <= childEnd - pixelDataStart)
+                        {
+                            pixelData = span.Slice(pixelDataStart, dataSize).ToArray();
+                        }
+
+                        txd.Textures.Add(new NativeTexture
+                        {
+                            Name = texName,
+                            Width = width,
+                            Height = height,
+                            Depth = depth,
+                            MipCount = mipCount,
+                            FormatCode = formatCode,
+                            DataSize = dataSize,
+                            PixelData = pixelData
+                        });
+                        break;
                     }
 
-                    txd.Textures.Add(new NativeTexture
-                    {
-                        Name = texName,
-                        Width = width,
-                        Height = height,
-                        Depth = depth,
-                        MipCount = mipCount,
-                        FormatCode = formatCode,
-                        DataSize = dataSize,
-                        PixelData = pixelData
-                    });
-
-                    // Advance past this texture payload
-                    if (dataSize > 0)
-                    {
-                        i = pixelDataStart + dataSize - 1;
-                    }
+                    innerPos = childEnd;
                 }
             }
+
+            pos = texEnd;
         }
 
         return txd;

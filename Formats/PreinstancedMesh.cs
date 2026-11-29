@@ -35,6 +35,8 @@ public class PreinstancedMesh
 
     public List<string> MaterialTextureNames { get; } = new();
     public List<PreinstancedSubmesh> Submeshes { get; } = new();
+    /// <summary>Relocation selectors encountered in EARS mesh buffers.</summary>
+    public List<uint> RelocationSelectors { get; } = new();
 
     public static PreinstancedMesh? Parse(byte[] payload, string objectName = "")
     {
@@ -44,15 +46,16 @@ public class PreinstancedMesh
         ReadOnlySpan<byte> span = payload;
 
         // 1. Scan RenderWare Clump chunks for material texture names and EA_EARS_MESH (0xEA33)
-        int earsMeshOffset = -1;
-        int earsMeshSize = 0;
+        List<(int Offset, int Size)> earsMeshes = new();
 
         int offset = 0;
         while (offset + 12 <= payload.Length)
         {
             uint chunkType = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset, 4));
             uint chunkSize = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset + 4, 4));
-            uint chunkVer = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset + 8, 4));
+            if (chunkSize > payload.Length - offset - 12) {
+                return null;
+            }
 
             if (chunkType == 0x02) // rwID_STRING (inside rwID_TEXTURE)
             {
@@ -70,9 +73,7 @@ public class PreinstancedMesh
             }
             else if (chunkType == 0xEA33) // EA_EARS_MESH
             {
-                earsMeshOffset = offset + 12;
-                earsMeshSize = (int)chunkSize;
-                break;
+                earsMeshes.Add((offset + 12, (int)chunkSize));
             }
 
             // Standard RW Clump chunk walk: container chunks (Clump, GeometryList, MatList, etc.)
@@ -88,8 +89,14 @@ public class PreinstancedMesh
             }
         }
 
-        if (earsMeshOffset < 0 || earsMeshOffset + 12 > payload.Length)
+        if (earsMeshes.Count == 0) {
             return null;
+        }
+
+        foreach ((int earsMeshOffset, int earsMeshSize) in earsMeshes) {
+        if (earsMeshSize < 12) {
+            return null;
+        }
 
         // 2. Parse EARS_MESH Stream Header (12 bytes LE) - 0x005542A0
         mesh.FormatVersion = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(earsMeshOffset, 4));
@@ -97,35 +104,49 @@ public class PreinstancedMesh
         mesh.GpuDataSize = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(earsMeshOffset + 8, 4));
 
         int buf1Base = earsMeshOffset + 12;
+        if ((long)mesh.HeaderDataSize + mesh.GpuDataSize > earsMeshSize - 12) {
+            return null;
+        }
         int buf2Base = buf1Base + (int)mesh.HeaderDataSize;
 
-        if (buf2Base + (int)mesh.GpuDataSize > payload.Length)
+        if ((long)buf2Base + mesh.GpuDataSize > payload.Length)
             return null;
 
         byte[] buf1 = span.Slice(buf1Base, (int)mesh.HeaderDataSize).ToArray();
         byte[] buf2 = span.Slice(buf2Base, (int)mesh.GpuDataSize).ToArray();
 
         // 3. Relocate Pointers (0x005549A4)
-        if (buf1.Length >= 0x20)
+        if (buf1.Length < 0x20 || BinaryPrimitives.ReadUInt32BigEndian(buf1.AsSpan(0, 4)) != 0xBFBFBFBF ||
+            BinaryPrimitives.ReadUInt32BigEndian(buf1.AsSpan(4, 4)) != 0x01000000) {
+            return null;
+        }
         {
-            mesh.RelocCount = BinaryPrimitives.ReadUInt32BigEndian(buf1.AsSpan(0x14, 4));
-            mesh.SubmeshCount = BinaryPrimitives.ReadUInt32BigEndian(buf1.AsSpan(0x18, 4));
+            uint relocCount = BinaryPrimitives.ReadUInt32BigEndian(buf1.AsSpan(0x14, 4));
+            uint submeshCount = BinaryPrimitives.ReadUInt32BigEndian(buf1.AsSpan(0x18, 4));
+            if ((long)relocCount * 8 + (long)submeshCount * 12 + 0x1C > buf1.Length) {
+                return null;
+            }
+            mesh.RelocCount += relocCount;
+            mesh.SubmeshCount += submeshCount;
 
             int relocTableOffset = 0x1C;
-            for (int i = 0; i < mesh.RelocCount; i++)
+            for (int i = 0; i < relocCount; i++)
             {
                 int entryOff = relocTableOffset + (i * 8);
-                if (entryOff + 8 > buf1.Length) break;
+                if (entryOff + 8 > buf1.Length) return null;
 
                 uint targetOffset = BinaryPrimitives.ReadUInt32BigEndian(buf1.AsSpan(entryOff, 4));
                 uint bufferTarget = BinaryPrimitives.ReadUInt32BigEndian(buf1.AsSpan(entryOff + 4, 4));
 
-                // Verification of relocation table entries
+                if (bufferTarget > 1 || (long)targetOffset + 4 > buf1.Length) {
+                    return null;
+                }
+                mesh.RelocationSelectors.Add(bufferTarget);
             }
 
             // 4. Parse Submeshes
-            int submeshTableOffset = relocTableOffset + (int)(mesh.RelocCount * 8);
-            for (int s = 0; s < mesh.SubmeshCount; s++)
+            int submeshTableOffset = relocTableOffset + (int)(relocCount * 8);
+            for (int s = 0; s < submeshCount; s++)
             {
                 int entryOff = submeshTableOffset + (s * 12);
                 if (entryOff + 12 > buf1.Length) break;
@@ -134,11 +155,11 @@ public class PreinstancedMesh
                 if (submeshRelOff + 16 > buf1.Length) continue;
 
                 uint rawMatId = BinaryPrimitives.ReadUInt32BigEndian(buf1.AsSpan((int)submeshRelOff + 8, 4));
-                uint matIdx = (s < mesh.MaterialTextureNames.Count) ? (uint)s : (rawMatId < mesh.MaterialTextureNames.Count ? rawMatId : 0);
+                uint matIdx = rawMatId;
 
                 var submesh = new PreinstancedSubmesh
                 {
-                    SubmeshIndex = s,
+                    SubmeshIndex = mesh.Submeshes.Count,
                     Flags = BinaryPrimitives.ReadUInt32BigEndian(buf1.AsSpan((int)submeshRelOff, 4)),
                     BoundsRadius = BinaryPrimitives.ReadSingleBigEndian(buf1.AsSpan((int)submeshRelOff + 4, 4)),
                     MaterialId = matIdx,
@@ -159,7 +180,7 @@ public class PreinstancedMesh
                     submesh.FaceStartRel = BinaryPrimitives.ReadUInt32BigEndian(buf1.AsSpan((int)vinfoRelOff + 0x30, 4));
 
                     // 5. Extract Vertex Positions from Buffer 2
-                    if (submesh.VertexStride >= 12 && submesh.VertexStartRel + submesh.VertexTotalSize <= buf2.Length)
+                    if (submesh.VertexStride >= 12 && (long)submesh.VertexStartRel + submesh.VertexTotalSize <= buf2.Length)
                     {
                         int vPos = (int)submesh.VertexStartRel;
                         for (int v = 0; v < submesh.VertexCount; v++)
@@ -173,7 +194,7 @@ public class PreinstancedMesh
                     }
 
                     // 6. Extract Triangle Strip Indices from Buffer 2
-                    if (submesh.FaceStartRel + submesh.FaceByteLen <= buf2.Length)
+                    if ((long)submesh.FaceStartRel + submesh.FaceByteLen <= buf2.Length)
                     {
                         int iPos = (int)submesh.FaceStartRel;
                         for (int idx = 0; idx < submesh.IndexCount; idx++)
@@ -189,6 +210,7 @@ public class PreinstancedMesh
             }
         }
 
+        }
         return mesh;
     }
 }

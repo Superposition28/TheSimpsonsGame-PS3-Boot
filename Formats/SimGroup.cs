@@ -42,17 +42,20 @@ public class SimGroup
             ppEntPackets = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(0x28, 4))
         };
 
-        if (group.ppEntPackets > 0 && group.ppEntPackets + 4 <= body.Length)
-        {
-            group.pEntPackets = BinaryPrimitives.ReadUInt32BigEndian(span.Slice((int)group.ppEntPackets, 4));
+        // The table contains group-relative pointers; packets need not be contiguous.
+        long tableEnd = (long)group.ppEntPackets + (long)group.EntityCount * 4;
+        if (group.EntityCount > 0 && (group.ppEntPackets == 0 || tableEnd > body.Length)) {
+            return null;
         }
 
-        if (group.pEntPackets > 0 && group.pEntPackets < body.Length)
-        {
-            int packetPos = (int)group.pEntPackets;
-            for (int i = 0; i < group.EntityCount; i++)
-            {
-                if (packetPos + 0x20 > body.Length) break;
+        if (group.EntityCount > 0) {
+            group.pEntPackets = BinaryPrimitives.ReadUInt32BigEndian(span.Slice((int)group.ppEntPackets, 4));
+            for (int i = 0; i < group.EntityCount; i++) {
+                uint packetOffset = BinaryPrimitives.ReadUInt32BigEndian(span.Slice((int)group.ppEntPackets + i * 4, 4));
+                if ((long)packetOffset + 0x20 > body.Length) {
+                    return null;
+                }
+                int packetPos = (int)packetOffset;
 
                 byte spawnMask = span[packetPos + 0x11];
                 byte nAttachedRes = span[packetPos + 0x12];
@@ -61,10 +64,10 @@ public class SimGroup
                 uint behaviorId = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(packetPos + 0x1C, 4));
 
                 byte[] guid = Array.Empty<byte>();
-                int guidAbs = packetPos + 0x18 + guidRelOff;
+                long guidAbs = (long)packetPos + 0x18 + guidRelOff;
                 if (guidAbs >= 0 && guidAbs + 16 <= body.Length)
                 {
-                    guid = span.Slice(guidAbs, 16).ToArray();
+                    guid = span.Slice((int)guidAbs, 16).ToArray();
                 }
 
                 string className = "";
@@ -83,7 +86,6 @@ public class SimGroup
                     Guid128 = guid
                 });
 
-                packetPos += 0x20 + (4 * (nAttachedRes + nAttrPackets));
             }
         }
 

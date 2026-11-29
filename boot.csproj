@@ -8,5 +8,8 @@
     <AssemblyName>tsgboot</AssemblyName>
     <LangVersion>latest</LangVersion>
   </PropertyGroup>
+  <ItemGroup>
+    <None Include="Native\lua502.dll" CopyToOutputDirectory="PreserveNewest" Link="lua502.dll" />
+  </ItemGroup>
 </Project>
 

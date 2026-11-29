@@ -68,11 +68,11 @@ public class MsbFile
                 sections[i] = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(0x58 + (i * 4), 4));
             }
 
-            // Section 7 track header contains MusFileId at offset +16
-            int s7Offset = 0x50 + (int)sections[7];
-            if (s7Offset + 20 <= data.Length)
+            // Section 8 track header contains MusFileId at offset +16
+            long s8Offset = 0x50L + sections[8];
+            if (s8Offset + 20 <= data.Length)
             {
-                musFileId = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(s7Offset + 16, 4));
+                musFileId = BinaryPrimitives.ReadUInt32BigEndian(span.Slice((int)s8Offset + 16, 4));
             }
         }
 

@@ -1,8 +1,9 @@
-using System.Text.RegularExpressions;
+using System.Globalization;
 using TheSimpsonsGame.Boot.Formats;
 using TheSimpsonsGame.Boot.GameFlow;
 using TheSimpsonsGame.Boot.IO;
 using TheSimpsonsGame.Boot.Runtime;
+using TheSimpsonsGame.Boot.Scripting;
 
 namespace TheSimpsonsGame.Boot;
 
@@ -28,6 +29,16 @@ public class Program
                 Console.Error.WriteLine($"Executable inspection failed: {ex.Message}");
                 return 1;
             }
+        }
+
+        string? runLuaPath = GetArgValue(args, "--run-lua");
+        bool dumpGameflow = HasFlag(args, "--dump-gameflow");
+        bool dumpScores = HasFlag(args, "--dump-scores");
+        string? cliChoice = GetArgValue(args, "--game") ?? GetArgValue(args, "-g");
+
+        if (runLuaPath != null && cliChoice == null)
+        {
+            return RunStandaloneLuaScript(runLuaPath);
         }
 
         Console.ForegroundColor = ConsoleColor.Yellow;
@@ -74,17 +85,6 @@ public class Program
         // 2. Select Game to Boot
         DiscoveredGame selectedGame = games[0];
 
-        // Check CLI argument: --game <id|number> or -g <id|number>
-        string? cliChoice = null;
-        for (int i = 0; i < args.Length; i++)
-        {
-            if ((args[i].Equals("--game", StringComparison.OrdinalIgnoreCase) || args[i].Equals("-g", StringComparison.OrdinalIgnoreCase)) && i + 1 < args.Length)
-            {
-                cliChoice = args[i + 1];
-                break;
-            }
-        }
-
         if (!string.IsNullOrWhiteSpace(cliChoice))
         {
             if (int.TryParse(cliChoice, out int num) && num >= 1 && num <= games.Count)
@@ -100,7 +100,7 @@ public class Program
             }
             Console.WriteLine($"[Selection] Selected via command-line argument: {selectedGame.Title} [{selectedGame.TitleId}] ({selectedGame.Platform} / {selectedGame.RegionTag})");
         }
-        else if (!Console.IsInputRedirected)
+        else if (!dumpGameflow && !dumpScores && !Console.IsInputRedirected)
         {
             Console.ForegroundColor = ConsoleColor.White;
             Console.Write($"Select a game to boot [1-{games.Count}] (default 1): ");
@@ -135,11 +135,12 @@ public class Program
         // 3. State Machine & Runtime Subsystems Setup
         var stateMachine = new ApplicationStateMachine();
         var gameFlow = new GameFlowManager();
+        var scoreKeeper = new ScoreKeeperModel();
         var assetManager = new AssetManager();
 
-        var initOnce = new InitOnceState(args, selectedGame, gameFlow);
+        var initOnce = new InitOnceState(args, selectedGame, gameFlow, scoreKeeper);
         var frontendLoop = new FrontendLoopState(selectedGame, gameFlow, assetManager);
-        var gameLoop = new GameMainLoopState(selectedGame, gameFlow, assetManager);
+        var gameLoop = new GameMainLoopState(selectedGame, gameFlow, scoreKeeper, assetManager);
 
         stateMachine.RegisterState(initOnce);
         stateMachine.RegisterState(frontendLoop);
@@ -148,6 +149,36 @@ public class Program
         // Start with InitOnce (0x005B30F4)
         uint initOnceKey = StringHash.Hash("InitOnce");
         stateMachine.TransitionTo(initOnceKey);
+
+        if (dumpGameflow || dumpScores || runLuaPath != null)
+        {
+            // Execute InitOnce Lua startup scripts without mounting all .str archives
+            initOnce.ExecuteLuaStartupScripts();
+
+            if (runLuaPath != null)
+            {
+                using var host = new SimpsonsLuaHost(gameFlow, scoreKeeper, echoPrintToConsole: true);
+                if (!File.Exists(runLuaPath))
+                {
+                    Console.Error.WriteLine($"[Lua] Script not found: {runLuaPath}");
+                    return 1;
+                }
+                host.ExecuteFile(runLuaPath);
+                Console.WriteLine($"[Lua] Executed '{runLuaPath}' cleanly ({host.PrintLines.Count} print line(s), {host.SentMessages.Count} message(s)).");
+            }
+
+            if (dumpGameflow)
+            {
+                DumpGameFlow(gameFlow);
+            }
+
+            if (dumpScores)
+            {
+                DumpScores(scoreKeeper);
+            }
+
+            return 0;
+        }
 
         // 4. Dispatch loop (0x005B475C)
         Console.WriteLine("[StateMachine] Dispatching state loop...");
@@ -161,6 +192,138 @@ public class Program
         Console.WriteLine($"\n[Bootstrap] Execution completed successfully for '{selectedGame.Title}'. All boot structures and assets verified.");
         Console.ResetColor();
         return 0;
+    }
+
+    private static int RunStandaloneLuaScript(string scriptPath)
+    {
+        if (!File.Exists(scriptPath))
+        {
+            Console.Error.WriteLine($"[Lua] Script not found: {scriptPath}");
+            return 1;
+        }
+
+        try
+        {
+            using var host = new SimpsonsLuaHost(echoPrintToConsole: true);
+            host.ExecuteFile(scriptPath);
+            Console.WriteLine(
+                $"[Lua] Executed '{scriptPath}' cleanly (Lua 5.0.2 C core) | " +
+                $"Scores: {host.ScoreKeeper.Scores.Count}, Events: {host.ScoreKeeper.Events.Count}, " +
+                $"Watchers: {host.ScoreKeeper.TotalWatchers}, Episodes: {host.GameFlow.Game?.Episodes.Count ?? 0}, " +
+                $"Costumes: {host.GameFlow.Costumes.Costumes.Count}, Prints: {host.PrintLines.Count}, Messages: {host.SentMessages.Count}");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[Lua] Execution failed: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static string? GetArgValue(string[] args, string flag)
+    {
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (args[i].Equals(flag, StringComparison.OrdinalIgnoreCase))
+                return args[i + 1];
+        }
+        return null;
+    }
+
+    private static bool HasFlag(string[] args, string flag) =>
+        args.Any(a => a.Equals(flag, StringComparison.OrdinalIgnoreCase));
+
+    private static void DumpGameFlow(GameFlowManager gameFlow)
+    {
+        Console.WriteLine("=== GameFlowManager Dump ===");
+        Console.WriteLine($"Version: {gameFlow.Version}");
+        Console.WriteLine($"Costumes ({gameFlow.Costumes.Costumes.Count}):");
+        foreach (var c in gameFlow.Costumes.Costumes)
+        {
+            Console.WriteLine($"  - {c.Id} | Char={c.Character} | Key='{c.LocalizedKey}' | Path='{c.AssetPath}' | Unlock='{c.ScoreEvent ?? "<none>"}' | Downloaded={c.IsDownloaded}");
+        }
+
+        var game = gameFlow.Game;
+        if (game == null)
+        {
+            Console.WriteLine("Game: <null>");
+            return;
+        }
+
+        Console.WriteLine($"\nGame: '{game.Name}' (Type={game.Type}, Episodes={game.Episodes.Count})");
+        foreach (var ep in game.Episodes)
+        {
+            Console.WriteLine(
+                $"  [Episode] {ep.Name} | Key='{ep.LocalizedKey}' | RichPresence={ep.RichPresenceId?.ToString() ?? "<none>"} | " +
+                $"Flags={ep.Flags} | Complete='{ep.CompleteScore ?? "<none>"}' | Locked='{ep.LockedScore ?? "<none>"}' | Cheat='{ep.CheatScoreEvent ?? "<none>"}'");
+            foreach (var mode in ep.Modes)
+            {
+                Console.WriteLine(
+                    $"    [Mode] {mode.ModeType} | Name='{mode.LocalizedName}' | Players={mode.NumPlayers ?? "<default>"} ({mode.NumPlayersAllowed}) | " +
+                    $"Start='{mode.StartScore ?? "-"}' | Restart='{mode.RestartScore ?? "-"}' | UpdateTime='{mode.UpdateTimeScore ?? "-"}' | Entries={mode.Entries.Count}");
+                foreach (var entry in mode.Entries)
+                {
+                    switch (entry)
+                    {
+                        case MapEntry map:
+                            string overrides = map.PlayerOverrides.Count > 0
+                                ? $" | Overrides={string.Join(", ", map.PlayerOverrides.Select(kv => $"P{kv.Key}={kv.Value}"))}"
+                                : string.Empty;
+                            Console.WriteLine(
+                                $"      [Map] '{map.Name}' | Folder={map.Folder} | Stream={map.Stream} | " +
+                                $"Checkpoint={map.Checkpoint ?? "<none>"} | CompleteEvent={map.CompletionScore ?? "<none>"} | " +
+                                $"NextEp={map.NextEpisode ?? "<none>"} | Ext={map.IsExtension}{overrides}");
+                            break;
+                        case MovieEntry mov:
+                            Console.WriteLine(
+                                $"      [Movie] '{mov.Name}' | Stream={mov.Stream} | Type={mov.MovieType} | " +
+                                $"Key='{mov.LocalizedKey ?? "<none>"}' | Volume={mov.Volume.ToString("0.##", CultureInfo.InvariantCulture)}");
+                            break;
+                        case MetricScreenEntry ms:
+                            Console.WriteLine(
+                                $"      [MetricScreen] '{ms.Name}' | Binding={ms.BindingName} | Title='{ms.TitleKey ?? "<none>"}' | " +
+                                $"ReqScore={ms.RequiredScore ?? "<none>"} | ReqVal={ms.RequiredScoreValue?.ToString(CultureInfo.InvariantCulture) ?? "<none>"}");
+                            break;
+                    }
+                }
+            }
+        }
+    }
+
+    private static void DumpScores(ScoreKeeperModel sk)
+    {
+        Console.WriteLine("=== ScoreKeeperModel Dump ===");
+        Console.WriteLine(
+            $"ScoringVersion: {sk.ScoringVersion} | InstallationBegun: {sk.InstallationBegun} | InstallationFinalized: {sk.InstallationFinalized}");
+        Console.WriteLine(
+            $"Total Scores: {sk.Scores.Count} | Total Watchers: {sk.TotalWatchers} | Total Events: {sk.Events.Count} | Total Event Ops: {sk.TotalEventOperations}");
+
+        Console.WriteLine("\nScores:");
+        foreach (var s in sk.Scores)
+        {
+            Console.WriteLine(
+                $"  - {s.Name} = {s.Value.ToString("G", CultureInfo.InvariantCulture)} " +
+                $"(storage={s.Storage}, constraint={s.Constraint}, bounds=[{s.MinValue.ToString("G", CultureInfo.InvariantCulture)}, {s.MaxValue.ToString("G", CultureInfo.InvariantCulture)}], " +
+                $"ctx={s.Context}, stat={s.IsStatistic}, watchers={s.Watchers.Count})");
+            foreach (var w in s.Watchers)
+            {
+                Console.WriteLine(
+                    $"      * Watcher[{w.Kind}] target='{w.TargetName ?? "-"}' val={w.ThresholdOrValue.ToString("G", CultureInfo.InvariantCulture)} " +
+                    $"op={w.OperatorOrType} unlock={w.UnlockId} rhs='{w.RhsScoreName ?? "-"}'");
+            }
+        }
+
+        Console.WriteLine("\nScore Events:");
+        foreach (var ev in sk.Events)
+        {
+            Console.WriteLine($"  - {ev.Name} (ctx={ev.Context}, ops={ev.Operations.Count})");
+            foreach (var op in ev.Operations)
+            {
+                Console.WriteLine(
+                    $"      * Op[{op.Kind}] op='{op.OpName ?? "-"}' target='{op.TargetName ?? "-"}' " +
+                    $"val={op.Value.ToString("G", CultureInfo.InvariantCulture)} rhs='{op.RhsScoreName ?? "-"}'");
+            }
+        }
     }
 
     private static int DumpArchiveInfo(string strPath)
@@ -239,13 +402,15 @@ public class InitOnceState : IApplicationState
     private readonly string[] _args;
     private readonly DiscoveredGame _game;
     private readonly GameFlowManager _gameFlow;
+    private readonly ScoreKeeperModel _scoreKeeper;
     private uint _nextStateKey;
 
-    public InitOnceState(string[] args, DiscoveredGame game, GameFlowManager gameFlow)
+    public InitOnceState(string[] args, DiscoveredGame game, GameFlowManager gameFlow, ScoreKeeperModel scoreKeeper)
     {
         _args = args;
         _game = game;
         _gameFlow = gameFlow;
+        _scoreKeeper = scoreKeeper;
         _nextStateKey = StringHash.Hash("FrontendMainLoop");
     }
 
@@ -267,8 +432,8 @@ public class InitOnceState : IApplicationState
 
     public int Update()
     {
-        Console.WriteLine($"[{Name}] Loading Gameflow definitions from Lua...");
-        ParseLuaGameflow();
+        Console.WriteLine($"[{Name}] Executing ScoreKeeper & GameFlow Lua 5.0.2 scripts...");
+        ExecuteLuaStartupScripts();
         return 2; // Transition to next state
     }
 
@@ -279,76 +444,53 @@ public class InitOnceState : IApplicationState
 
     public uint GetNextStateKey() => _nextStateKey;
 
-    private void ParseLuaGameflow()
+    public void ExecuteLuaStartupScripts()
     {
-        string? flowFile = _game.GameflowPath;
-        if (flowFile == null || !File.Exists(flowFile))
+        string? flowFile = ResolveScriptPath(_game.GameflowPath, "simpsons_gameflow.lua");
+        string? helpersFile = ResolveScriptPath(
+            flowFile != null ? Path.Combine(Path.GetDirectoryName(flowFile)!, "simpsons_gameflow_helpers.lua") : null,
+            "simpsons_gameflow_helpers.lua");
+        string? scoresFile = ResolveScriptPath(
+            flowFile != null ? Path.Combine(Path.GetDirectoryName(flowFile)!, "simpsons_scores.lua") : null,
+            "simpsons_scores.lua");
+
+        if (scoresFile == null && helpersFile == null && flowFile == null)
         {
-            flowFile = Path.Combine(_game.UsrDir, "simpsons_gameflow.lua");
-            if (!File.Exists(flowFile))
-            {
-                var found = Directory.GetFiles(_game.UsrDir, "simpsons_gameflow.lua", SearchOption.AllDirectories);
-                if (found.Length > 0) flowFile = found[0];
-            }
+            Console.WriteLine($"[{Name}] Notice: No startup .lua scripts found for this game build.");
+            return;
         }
 
-        if (File.Exists(flowFile))
+        using var host = new SimpsonsLuaHost(_gameFlow, _scoreKeeper, echoPrintToConsole: true);
+        host.ExecuteStartupScripts(scoresFile, helpersFile, flowFile);
+
+        int episodes = _gameFlow.Game?.Episodes.Count ?? 0;
+        int modes = _gameFlow.Game?.Episodes.Sum(e => e.Modes.Count) ?? 0;
+        int maps = _gameFlow.Game?.Episodes.SelectMany(e => e.Modes).SelectMany(m => m.Entries).OfType<MapEntry>().Count() ?? 0;
+        int movies = _gameFlow.Game?.Episodes.SelectMany(e => e.Modes).SelectMany(m => m.Entries).OfType<MovieEntry>().Count() ?? 0;
+        int metricScreens = _gameFlow.Game?.Episodes.SelectMany(e => e.Modes).SelectMany(m => m.Entries).OfType<MetricScreenEntry>().Count() ?? 0;
+
+        Console.WriteLine(
+            $"[{Name}] Lua 5.0.2 execution complete: Scores={_scoreKeeper.Scores.Count} (Watchers={_scoreKeeper.TotalWatchers}, Events={_scoreKeeper.Events.Count}, Version={_scoreKeeper.ScoringVersion}), " +
+            $"Costumes={_gameFlow.Costumes.Costumes.Count}, Episodes={episodes}, Modes={modes}, Maps={maps}, Movies={movies}, MetricScreens={metricScreens}.");
+    }
+
+    private string? ResolveScriptPath(string? preferredPath, string fileName)
+    {
+        if (!string.IsNullOrWhiteSpace(preferredPath) && File.Exists(preferredPath))
+            return preferredPath;
+
+        string direct = Path.Combine(_game.UsrDir, fileName);
+        if (File.Exists(direct))
+            return direct;
+
+        if (Directory.Exists(_game.UsrDir))
         {
-            string content = File.ReadAllText(flowFile);
-            Console.WriteLine($"[{Name}] Parsing {Path.GetFileName(flowFile)} ({content.Length:N0} bytes)...");
-
-            // 1. Costumes
-            var costumeMatches = Regex.Matches(content, @"RegisterCostume\s*\(\s*""([^""]+)""\s*,\s*""([^""]+)""\s*,\s*""([^""]*)""\s*,\s*""([^""]+)""");
-            foreach (Match m in costumeMatches)
-            {
-                _gameFlow.Costumes.RegisterCostume(m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value, m.Groups[4].Value);
-            }
-            Console.WriteLine($"[{Name}] Registered {_gameFlow.Costumes.Costumes.Count} costume(s) from CostumeRegistry.");
-
-            // 2. Episodes & Game Structure
-            var game = new GamePkg { Name = _game.Title, Type = "NEW_GAME" };
-
-            // Scan for NewEpisode
-            var epMatches = Regex.Matches(content, @"NewEpisode\s*\(\s*game\s*,\s*""([^""]+)""");
-            foreach (Match em in epMatches)
-            {
-                string epName = em.Groups[1].Value;
-                if (!game.Episodes.Any(e => e.Name == epName))
-                {
-                    game.Episodes.Add(new EpisodePkg { Name = epName });
-                }
-            }
-
-            // Fallback if no NewEpisode
-            if (game.Episodes.Count == 0)
-            {
-                game.Episodes.Add(new EpisodePkg { Name = "COLOSSAL_DONUT" });
-            }
-
-            // 3. Map Packages
-            var mapMatches = Regex.Matches(content, @"NewMap\s*\(\s*""([^""]+)""\s*,\s*""([^""]+)""\s*,\s*""([^""]+)""");
-            var primaryEpisode = game.Episodes[0];
-            var mode = new ModePkg { ModeType = "MODE_STANDARD" };
-
-            foreach (Match m in mapMatches)
-            {
-                mode.Entries.Add(new MapEntry
-                {
-                    Name = m.Groups[1].Value,
-                    Folder = m.Groups[2].Value,
-                    Stream = m.Groups[3].Value
-                });
-            }
-
-            primaryEpisode.Modes.Add(mode);
-            _gameFlow.Game = game;
-
-            Console.WriteLine($"[{Name}] Registered {game.Episodes.Count} episode(s), primary: '{primaryEpisode.Name}' with {mode.Entries.Count} map stream(s).");
+            string[] found = Directory.GetFiles(_game.UsrDir, fileName, SearchOption.AllDirectories);
+            if (found.Length > 0)
+                return found[0];
         }
-        else
-        {
-            Console.WriteLine($"[{Name}] Notice: No simpsons_gameflow.lua found for this game build.");
-        }
+
+        return null;
     }
 }
 
@@ -397,13 +539,11 @@ public class FrontendLoopState : IApplicationState
         var meshAssets = _assetManager.GetAssetsByType("EARS_MESH");
         Console.WriteLine($"[{Name}] Total 3D Models in repository: {meshAssets.Count}");
 
-        int verifiedMeshes = 0;
         foreach (var ma in meshAssets.Take(3))
         {
             var mesh = PreinstancedMesh.Parse(ma.Payload, ma.ObjectName);
             if (mesh != null)
             {
-                verifiedMeshes++;
                 uint totalVerts = (uint)mesh.Submeshes.Sum(s => s.VertexCount);
                 uint totalIndices = (uint)mesh.Submeshes.Sum(s => s.IndexCount);
                 Console.WriteLine($"  [Model] '{mesh.ObjectName}' | Submeshes: {mesh.SubmeshCount} | Vertices: {totalVerts} | Indices: {totalIndices} | Materials: {mesh.MaterialTextureNames.Count}");
@@ -419,14 +559,12 @@ public class FrontendLoopState : IApplicationState
         var txdAssets = _assetManager.GetAssetsByType("rwID_TEXDICTIONARY");
         Console.WriteLine($"[{Name}] Total Texture Dictionaries: {txdAssets.Count}");
 
-        int verifiedTxds = 0;
         foreach (var ta in txdAssets.Take(3))
         {
             var txd = TextureDictionary.Parse(ta.Payload);
             if (txd != null)
             {
-                verifiedTxds++;
-                Console.WriteLine($"  [TXD] Textures declared: {txd.Textures.Count} (Device 0x{txd.DeviceId:X4})");
+                Console.WriteLine($"  [TXD] Textures declared: {txd.Textures.Count}/{txd.TextureCount} (Device 0x{txd.DeviceId:X4})");
                 foreach (var tex in txd.Textures.Take(3))
                 {
                     Console.WriteLine($"        -> Texture: '{tex.Name}' ({tex.Width}x{tex.Height}, {tex.FormatName}, Mips: {tex.MipCount}, Size: {tex.DataSize:N0} bytes)");
@@ -527,12 +665,14 @@ public class GameMainLoopState : IApplicationState
 
     private readonly DiscoveredGame _game;
     private readonly GameFlowManager _gameFlow;
+    private readonly ScoreKeeperModel _scoreKeeper;
     private readonly AssetManager _assetManager;
 
-    public GameMainLoopState(DiscoveredGame game, GameFlowManager gameFlow, AssetManager assetManager)
+    public GameMainLoopState(DiscoveredGame game, GameFlowManager gameFlow, ScoreKeeperModel scoreKeeper, AssetManager assetManager)
     {
         _game = game;
         _gameFlow = gameFlow;
+        _scoreKeeper = scoreKeeper;
         _assetManager = assetManager;
     }
 
@@ -540,7 +680,7 @@ public class GameMainLoopState : IApplicationState
     {
         Console.WriteLine($"[{Name}] Enter (prev: 0x{previousStateKey:X8})");
         string epName = _gameFlow.Game?.Episodes.FirstOrDefault()?.Name ?? "NONE";
-        Console.WriteLine($"[{Name}] Active Level Simulation: Episode '{epName}'");
+        Console.WriteLine($"[{Name}] Active Level Simulation: Episode '{epName}' ({_gameFlow.Game?.Episodes.Count ?? 0} total episodes)");
 
         var mapEntry = _gameFlow.Game?.Episodes.FirstOrDefault()?.Modes.FirstOrDefault()?.Entries.OfType<MapEntry>().FirstOrDefault();
         if (mapEntry != null)
@@ -552,8 +692,10 @@ public class GameMainLoopState : IApplicationState
         Console.WriteLine($"[{Name}] Character Costumes Mounted: {_gameFlow.Costumes.Costumes.Count}");
         foreach (var c in _gameFlow.Costumes.Costumes.Take(4))
         {
-            Console.WriteLine($"  -> Costume: '{c.Id}' for Character '{c.Character}' | Path: '{c.AssetPath}'");
+            Console.WriteLine($"  -> Costume: '{c.Id}' for Character '{c.Character}' | Path: '{c.AssetPath}' | Unlock: '{c.ScoreEvent ?? "<default>"}'");
         }
+
+        Console.WriteLine($"[{Name}] ScoreKeeper Installed: {_scoreKeeper.Scores.Count} scores, {_scoreKeeper.TotalWatchers} watchers, {_scoreKeeper.Events.Count} events (Version {_scoreKeeper.ScoringVersion})");
     }
 
     public int Update()
