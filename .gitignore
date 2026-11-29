@@ -30,4 +30,4 @@
 **/*.exe
 **/REA/**
 
-Native/lua-5.0.2*/**
+Native/lua-5.0.2/**
